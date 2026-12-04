@@ -1,3 +1,5 @@
+const { createHash } = require('node:crypto');
+
 const graveSheet = 'https://docs.google.com/spreadsheets/d/1TbM4AzOCczRc_5nSlQY3iT5aOYXSAb2W5PTqjNJYx_U/export?format=csv&gid=0';
 const shrineSheet = 'https://docs.google.com/spreadsheets/d/18KqyTFMNp_1hm4hQObfc7b8HtmsLLD6jkievCvYkF4U/export?format=csv&gid=';
 const shrineGids = [
@@ -18,6 +20,8 @@ const shrineColumns = [
     'so_tt', 'ho_va_ten', 'nam_sinh', 'que_quan', 'nam_hy_sinh', 'don_vi',
     'danh_hieu', 'board', '"row"', 'col', 'tieu_su'
 ];
+const graveIdentity = ['ho_va_ten', 'nam_sinh', 'que_quan', 'hang', 'so_mo', 'don_vi', 'ngay_hy_sinh', 'noi_hy_sinh'];
+const shrineIdentity = ['ho_va_ten', 'nam_sinh', 'que_quan', 'nam_hy_sinh', 'don_vi', 'board', '"row"', 'col'];
 
 async function initializeDatabase(pool) {
     // Một truy vấn nhiều câu lệnh chạy trong cùng giao dịch. Khóa tránh tạo bảng đồng thời khi khởi động.
@@ -34,6 +38,13 @@ async function initializeDatabase(pool) {
             so_tt TEXT, ho_va_ten TEXT, nam_sinh TEXT, que_quan TEXT,
             nam_hy_sinh TEXT, don_vi TEXT, danh_hieu TEXT,
             board TEXT, "row" TEXT, col TEXT, tieu_su TEXT
+        );
+        CREATE TABLE IF NOT EXISTS martyr_record_ids (
+            collection TEXT NOT NULL,
+            source_key TEXT NOT NULL,
+            record_id INTEGER NOT NULL,
+            PRIMARY KEY (collection, source_key),
+            UNIQUE (collection, record_id)
         );
         CREATE INDEX IF NOT EXISTS idx_liet_si_ten ON danh_sach_liet_si (ho_va_ten);
         CREATE INDEX IF NOT EXISTS idx_den_ten ON danh_sach_trong_den (ho_va_ten);
@@ -106,41 +117,166 @@ async function readGraveRows() {
     const { header, rows } = await fetchCSV(graveSheet, 'mộ phần');
     const areaHeaders = ['khulo', 'khu', 'lo'];
     const [areaIndex, khuIndex, loIndex] = areaHeaders.map(name => header.indexOf(name));
-    const legacyIndexes = header.map((_, index) => index).filter(index => !areaHeaders.includes(header[index]));
+    const sourceIdIndex = header.indexOf('mahoso');
+    const legacyIndexes = header.map((_, index) => index)
+        .filter(index => index !== sourceIdIndex && !areaHeaders.includes(header[index]));
     const fieldIndexes = legacyIndexes.slice(0, graveColumns.length - 1);
     if (fieldIndexes.length < graveColumns.length - 1 || !['hovaten', 'hoten'].includes(header[fieldIndexes[1]])) {
         throw new Error('Cấu trúc cột của Sheet mộ phần đã thay đổi');
     }
 
-    return rows.filter(row => row[fieldIndexes[1]]).map(row => [
-        ...fieldIndexes.map(index => row[index] || ''),
-        row[areaIndex] || [row[khuIndex], row[loIndex]].filter(Boolean).join(' / ')
-    ]);
+    return rows.filter(row => row[fieldIndexes[1]]).map(row => ({
+        sourceId: row[sourceIdIndex] || '',
+        fields: [
+            ...fieldIndexes.map(index => row[index] || ''),
+            row[areaIndex] || [row[khuIndex], row[loIndex]].filter(Boolean).join(' / ')
+        ]
+    }));
 }
 
 async function readShrineRows() {
     const records = [];
     for (const gid of shrineGids) {
         const { header, rows } = await fetchCSV(shrineSheet + gid, `đền thờ, gid ${gid}`);
-        if (!['hovaten', 'hoten'].includes(header[1])) {
+        const sourceIdIndex = header.indexOf('mahoso');
+        const baseIndexes = header.map((_, index) => index).filter(index => index !== sourceIdIndex);
+        const [ordinal, name, birth, home, death, unit, rowIndex, col] = baseIndexes;
+        if (!['hovaten', 'hoten'].includes(header[name])) {
             throw new Error(`Cấu trúc cột của Sheet đền thờ đã thay đổi (gid ${gid})`);
         }
-        const fieldIndexes = [0, 1, 2, 3, 4, 5, header.indexOf('danhhieu'), header.indexOf('bang'), 6, 7, header.indexOf('tieusu')];
+        const fieldIndexes = [ordinal, name, birth, home, death, unit, header.indexOf('danhhieu'),
+            header.indexOf('bang'), rowIndex, col, header.indexOf('tieusu')];
         for (const row of rows) {
-            if (row[1]) records.push(fieldIndexes.map(index => row[index] || ''));
+            if (row[name]) {
+                records.push({
+                    sourceId: row[sourceIdIndex] || '',
+                    fields: fieldIndexes.map(index => row[index] || '')
+                });
+            }
         }
     }
     return records;
 }
 
-async function insertRows(client, table, columns, rows) {
-    const fields = columns.map((_, index) => `fields->>${index}`).join(', ');
+function hash(value) {
+    return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+function groupByIdentity(records, identityIndexes) {
+    const groups = new Map();
+    for (const record of records) {
+        const normalized = record.fields.map(field => (field ?? '').normalize('NFC')
+            .trim().toLowerCase().replace(/\s+/g, ' '));
+        const identity = hash(identityIndexes.map(index => normalized[index]));
+        const group = groups.get(identity) ?? [];
+        // Số thứ tự chỉ để sắp xếp, không tham gia nhận diện hoặc so sánh hồ sơ trùng.
+        group.push({ ...record, details: hash(normalized.slice(1)) });
+        groups.set(identity, group);
+    }
+    return groups;
+}
+
+async function loadLegacyIds(client, table, columns, identityIndexes) {
+    const { rows } = await client.query(`SELECT id_db, ${columns.join(', ')} FROM ${table} ORDER BY id_db`);
+    const records = rows.map(row => {
+        // Bộ nhập cũ đặt số bảng vào Danh hiệu khi tab đền thờ thiếu cột Tiểu sử.
+        const legacy = !row.board && /^\d+$/.test(row.danh_hieu ?? '')
+            ? { ...row, board: row.danh_hieu, danh_hieu: row.tieu_su, tieu_su: '' }
+            : row;
+        return {
+            id: row.id_db,
+            fields: columns.map(column => legacy[column.replaceAll('"', '')])
+        };
+    });
+    const legacyIds = new Map();
+    for (const [identity, group] of groupByIdentity(records, identityIndexes)) {
+        if (group.some(record => record.details !== group[0].details)) continue;
+        group.forEach((record, index) => legacyIds.set(`profile:${identity}:${index + 1}`, record.id));
+    }
+    if (records.length) {
+        await client.query(`
+            SELECT setval(pg_get_serial_sequence($1, 'id_db'),
+                GREATEST(nextval(pg_get_serial_sequence($1, 'id_db')), $2::bigint))
+        `, [table, records.at(-1).id]);
+    }
+    return legacyIds;
+}
+
+function identifyIncoming(rows, identityIndexes, knownKeys, legacyIds) {
+    const records = [];
+    const keys = new Set();
+    for (const [identity, group] of groupByIdentity(rows, identityIndexes)) {
+        const unkeyed = group.filter(record => !record.sourceId);
+        if (unkeyed.some(record => record.details !== unkeyed[0].details)) {
+            throw new Error('Có hồ sơ trùng thông tin nhận diện. Cần điền Mã hồ sơ riêng cho các dòng này.');
+        }
+
+        let duplicateIndex = 0;
+        for (const { sourceId, fields } of group) {
+            const firstProfileKey = `profile:${identity}:1`;
+            const sourceKey = sourceId
+                ? `source:${hash(sourceId.normalize('NFC'))}`
+                : `profile:${identity}:${++duplicateIndex}`;
+            if (keys.has(sourceKey)) throw new Error('Mã hồ sơ phải duy nhất trong từng danh sách.');
+            keys.add(sourceKey);
+
+            // Gắn mã từ Sheet vào một hồ sơ cũ khi thông tin nhận diện khớp duy nhất.
+            const canAdopt = sourceId && group.length === 1 && !knownKeys.has(sourceKey)
+                && !knownKeys.has(`profile:${identity}:2`) && !legacyIds.has(`profile:${identity}:2`);
+            const previousKey = canAdopt && knownKeys.has(firstProfileKey) ? firstProfileKey : null;
+            const legacyKey = sourceId && canAdopt ? firstProfileKey : sourceKey;
+            records.push({
+                source_key: sourceKey,
+                previous_key: previousKey,
+                legacy_id: legacyIds.get(legacyKey) ?? null,
+                fields
+            });
+        }
+    }
+    return records;
+}
+
+async function saveRows(client, table, columns, identityColumns, rows) {
+    const identityIndexes = identityColumns.map(column => columns.indexOf(column));
+    const registered = await client.query('SELECT source_key FROM martyr_record_ids WHERE collection = $1', [table]);
+    const knownKeys = new Set(registered.rows.map(row => row.source_key));
+    const legacyIds = knownKeys.size ? new Map() : await loadLegacyIds(client, table, columns, identityIndexes);
+    const records = identifyIncoming(rows, identityIndexes, knownKeys, legacyIds);
+    const params = [table, JSON.stringify(records)];
+    const incoming = `jsonb_to_recordset($2::jsonb)
+        AS incoming(source_key TEXT, previous_key TEXT, legacy_id INTEGER, fields JSONB)`;
+
     await client.query(`
-        INSERT INTO ${table} (${columns.join(', ')})
-        SELECT ${fields}
-        FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS source(fields, position)
-        ORDER BY position
-    `, [JSON.stringify(rows)]);
+        UPDATE martyr_record_ids AS registered
+        SET source_key = incoming.source_key
+        FROM ${incoming}
+        WHERE registered.collection = $1 AND registered.source_key = incoming.previous_key
+    `, params);
+    await client.query(`
+        INSERT INTO martyr_record_ids (collection, source_key, record_id)
+        SELECT $1, incoming.source_key,
+            COALESCE(incoming.legacy_id, nextval(pg_get_serial_sequence($1, 'id_db')))
+        FROM ${incoming}
+        WHERE NOT EXISTS (
+            SELECT 1 FROM martyr_record_ids AS registered
+            WHERE registered.collection = $1 AND registered.source_key = incoming.source_key
+        )
+    `, params);
+
+    const fields = columns.map((_, index) => `incoming.fields->>${index}`).join(', ');
+    const assignments = columns.map(column => `${column} = EXCLUDED.${column}`).join(', ');
+    const saved = await client.query(`
+        INSERT INTO ${table} (id_db, ${columns.join(', ')})
+        SELECT registered.record_id, ${fields}
+        FROM ${incoming}
+        JOIN martyr_record_ids AS registered USING (source_key)
+        WHERE registered.collection = $1
+        ON CONFLICT (id_db) DO UPDATE SET ${assignments}
+        RETURNING id_db
+    `, params);
+    // Xóa hồ sơ đã rút khỏi nguồn, nhưng giữ ánh xạ để ID cũ không sang hồ sơ khác.
+    await client.query(`DELETE FROM ${table} WHERE NOT (id_db = ANY($1::int[]))`,
+        [saved.rows.map(row => row.id_db)]);
 }
 
 async function syncData(pool) {
@@ -156,9 +292,8 @@ async function syncData(pool) {
 
         await client.query('BEGIN');
         try {
-            await client.query('TRUNCATE danh_sach_liet_si, danh_sach_trong_den RESTART IDENTITY');
-            await insertRows(client, 'danh_sach_liet_si', graveColumns, graves);
-            await insertRows(client, 'danh_sach_trong_den', shrineColumns, shrine);
+            await saveRows(client, 'danh_sach_liet_si', graveColumns, graveIdentity, graves);
+            await saveRows(client, 'danh_sach_trong_den', shrineColumns, shrineIdentity, shrine);
             await client.query('COMMIT');
         } catch (error) {
             await client.query('ROLLBACK');
