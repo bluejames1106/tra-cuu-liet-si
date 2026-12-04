@@ -22,11 +22,20 @@ window.onload = function() {
     });
 };
 
+function showTableMessage(tableBody, message, style = "") {
+    const row = document.createElement("tr");
+    const cell = row.insertCell();
+    cell.colSpan = 8;
+    cell.style.cssText = `padding: 20px; ${style}`;
+    cell.textContent = message;
+    tableBody.replaceChildren(row);
+}
+
 // Gửi yêu cầu lấy dữ liệu và hiển thị lên bảng
 async function renderTable() {
     const tableBody = document.getElementById("tableBody");
     if (!tableBody) return;
-    tableBody.innerHTML = `<tr><td colspan="8" style="padding: 20px;">Đang tải dữ liệu từ cơ sở dữ liệu...</td></tr>`;
+    showTableMessage(tableBody, "Đang tải dữ liệu từ cơ sở dữ liệu...");
 
     // Thu thập tham số từ các ô nhập liệu
     const sName = document.getElementById("t_name").value.trim();
@@ -47,11 +56,9 @@ async function renderTable() {
         
         const filteredData = await response.json();
 
-        tableBody.innerHTML = "";
-
         // Xử lý thông báo khi không có kết quả phù hợp
         if (filteredData.length === 0) {
-            tableBody.innerHTML = `<tr><td colspan="8" style="color: red; font-weight: bold; padding: 20px;">Không tìm thấy thông tin phù hợp!</td></tr>`;
+            showTableMessage(tableBody, "Không tìm thấy thông tin phù hợp!", "color: red; font-weight: bold;");
             renderPagination(0);
             return;
         }
@@ -61,26 +68,29 @@ async function renderTable() {
         const pageData = filteredData.slice(startIndex, startIndex + rowsPerPage);
 
         // Vẽ cấu trúc hàng dữ liệu
+        const rows = document.createDocumentFragment();
         pageData.forEach((item, index) => {
-            let stt = startIndex + index + 1;
-            
-            let row = `<tr>
-                <td>${stt}</td>
-                <td><a href="temple_detail.html?id=${item.id}" class="martyr-link">${item.name}</a></td>
-                <td>${item.birth || ""}</td>
-                <td>${item.home || ""}</td>
-                <td>${item.deathYear || ""}</td>
-                <td>${item.board || ""}</td>
-                <td>${item.row || ""}</td>
-                <td>${item.col || ""}</td>
-            </tr>`;
-            tableBody.innerHTML += row;
+            const row = document.createElement("tr");
+            row.insertCell().textContent = startIndex + index + 1;
+
+            const link = document.createElement("a");
+            link.href = `temple_detail.html?id=${encodeURIComponent(item.id)}`;
+            link.className = "martyr-link";
+            link.textContent = item.name ?? "";
+            row.insertCell().append(link);
+
+            const fields = [item.birth, item.home, item.deathYear, item.board, item.row, item.col];
+            for (const value of fields) {
+                row.insertCell().textContent = value ?? "";
+            }
+            rows.append(row);
         });
+        tableBody.replaceChildren(rows);
 
         renderPagination(filteredData.length);
     } catch (error) {
         console.error("Lỗi kết nối:", error);
-        tableBody.innerHTML = `<tr><td colspan="8" style="color: red; padding: 20px;">Không thể kết nối với máy chủ SQL!</td></tr>`;
+        showTableMessage(tableBody, "Không thể kết nối với máy chủ SQL!", "color: red;");
         window.location.href = "error.html";
     }
 }
@@ -90,7 +100,7 @@ function renderPagination(totalRows) {
     const pageCount = Math.ceil(totalRows / rowsPerPage);
     const pagination = document.getElementById("pagination");
     if (!pagination) return;
-    pagination.innerHTML = "";
+    pagination.replaceChildren();
 
     // Ẩn thanh phân trang nếu chỉ có 1 trang
     if (pageCount <= 1) return; 

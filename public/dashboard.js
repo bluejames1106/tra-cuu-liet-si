@@ -50,7 +50,6 @@ async function searchData() {
 function renderTableData(filteredData) {
     const tableBody = document.getElementById("tableBody");
     if (!tableBody) return;
-    tableBody.innerHTML = "";
 
     // Phân nhỏ dữ liệu hiển thị theo trang hiện tại
     const startIndex = (currentPage - 1) * rowsPerPage;
@@ -59,27 +58,35 @@ function renderTableData(filteredData) {
 
     // Xử lý thông báo khi không có kết quả phù hợp
     if (pageData.length === 0) {
-        tableBody.innerHTML = `<tr><td colspan="7" style="color: red; font-weight: bold; padding: 20px;">Không tìm thấy thông tin phù hợp!</td></tr>`;
+        const row = document.createElement("tr");
+        const cell = row.insertCell();
+        cell.colSpan = 7;
+        cell.style.cssText = "color: red; font-weight: bold; padding: 20px;";
+        cell.textContent = "Không tìm thấy thông tin phù hợp!";
+        tableBody.replaceChildren(row);
         renderPagination(0);
         return;
     }
 
     // Vẽ cấu trúc hàng dữ liệu
+    const rows = document.createDocumentFragment();
     pageData.forEach((item, index) => {
-        // Tính toán số thứ tự liên tục giữa các trang
-        let stt = startIndex + index + 1;
+        const row = document.createElement("tr");
+        row.insertCell().textContent = startIndex + index + 1;
 
-        let row = `<tr>
-            <td>${stt}</td>
-            <td><a href="detail.html?id=${item.id}" class="martyr-link">${item.ho_va_ten || ''}</a></td>
-            <td>${item.nam_sinh || ''}</td>
-            <td>${item.que_quan || ''}</td>
-            <td>${item.khu_lo || item.khu || ''}</td> 
-            <td>${item.hang || ''}</td>
-            <td>${item.so_mo || ''}</td>
-        </tr>`;
-        tableBody.innerHTML += row;
+        const link = document.createElement("a");
+        link.href = `detail.html?id=${encodeURIComponent(item.id)}`;
+        link.className = "martyr-link";
+        link.textContent = item.ho_va_ten ?? "";
+        row.insertCell().append(link);
+
+        const fields = [item.nam_sinh, item.que_quan, item.khu_lo || item.khu, item.hang, item.so_mo];
+        for (const value of fields) {
+            row.insertCell().textContent = value ?? "";
+        }
+        rows.append(row);
     });
+    tableBody.replaceChildren(rows);
 
     renderPagination(filteredData.length);
 }
@@ -89,7 +96,7 @@ function renderPagination(totalRows) {
     const pageCount = Math.ceil(totalRows / rowsPerPage);
     const pagination = document.getElementById("pagination");
     if (!pagination) return;
-    pagination.innerHTML = "";
+    pagination.replaceChildren();
 
     for (let i = 1; i <= pageCount; i++) {
         let btn = document.createElement("button");
