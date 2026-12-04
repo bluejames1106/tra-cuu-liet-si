@@ -3,7 +3,7 @@
    ========================================================================== */
 
 let currentPage = 1;
-const rowsPerPage = 20; // Số lượng hàng hiển thị trên mỗi trang
+let pendingSearch;
 
 // Khởi tạo trang: tải dữ liệu ban đầu và gán sự kiện tìm kiếm
 window.onload = function() {
@@ -15,7 +15,6 @@ window.onload = function() {
         input.addEventListener('keypress', function(event) {
             if (event.key === 'Enter') {
                 event.preventDefault();
-                currentPage = 1; // Reset về trang đầu tiên khi có truy vấn mới
                 searchData();
             }
         });
@@ -23,7 +22,11 @@ window.onload = function() {
 };
 
 // Gửi yêu cầu lấy dữ liệu từ Backend dựa trên bộ lọc
-async function searchData() {
+async function searchData(page = 1) {
+    pendingSearch?.abort();
+    const request = new AbortController();
+    pendingSearch = request;
+
     // Thu thập tham số từ các ô nhập liệu giao diện
     const queryParams = new URLSearchParams({
         name: document.getElementById("s_name").value,
@@ -31,33 +34,34 @@ async function searchData() {
         home: document.getElementById("s_home").value,
         area: document.getElementById("s_area").value,
         row: document.getElementById("s_row").value,
-        grave: document.getElementById("s_grave").value
+        grave: document.getElementById("s_grave").value,
+        page
     });
 
     try {
-        const response = await fetch(`/api/martyrs?${queryParams.toString()}`);
+        const response = await fetch(`/api/martyrs?${queryParams.toString()}`, { signal: request.signal });
         if (!response.ok) throw new Error('Mạng kết nối Backend có lỗi');
         
-        const filteredData = await response.json();
-        renderTableData(filteredData);
+        const result = await response.json();
+        if (request.signal.aborted) return;
+        currentPage = result.page;
+        renderTableData(result);
     } catch (error) {
+        if (request.signal.aborted) return;
         console.error("Lỗi kết nối:", error);
         window.location.href = "error.html";
     }
 }
 
 // Hiển thị dữ liệu lên bảng HTML
-function renderTableData(filteredData) {
+function renderTableData({ items, page, pageSize, totalPages }) {
     const tableBody = document.getElementById("tableBody");
     if (!tableBody) return;
 
-    // Phân nhỏ dữ liệu hiển thị theo trang hiện tại
-    const startIndex = (currentPage - 1) * rowsPerPage;
-    const endIndex = startIndex + rowsPerPage;
-    const pageData = filteredData.slice(startIndex, endIndex);
+    const startIndex = (page - 1) * pageSize;
 
     // Xử lý thông báo khi không có kết quả phù hợp
-    if (pageData.length === 0) {
+    if (items.length === 0) {
         const row = document.createElement("tr");
         const cell = row.insertCell();
         cell.colSpan = 7;
@@ -70,7 +74,7 @@ function renderTableData(filteredData) {
 
     // Vẽ cấu trúc hàng dữ liệu
     const rows = document.createDocumentFragment();
-    pageData.forEach((item, index) => {
+    items.forEach((item, index) => {
         const row = document.createElement("tr");
         row.insertCell().textContent = startIndex + index + 1;
 
@@ -88,12 +92,11 @@ function renderTableData(filteredData) {
     });
     tableBody.replaceChildren(rows);
 
-    renderPagination(filteredData.length);
+    renderPagination(totalPages);
 }
 
 // Khởi tạo và hiển thị thanh phân trang
-function renderPagination(totalRows) {
-    const pageCount = Math.ceil(totalRows / rowsPerPage);
+function renderPagination(pageCount) {
     const pagination = document.getElementById("pagination");
     if (!pagination) return;
     pagination.replaceChildren();
@@ -103,10 +106,7 @@ function renderPagination(totalRows) {
         btn.innerText = i;
         if (i === currentPage) btn.className = "active";
         
-        btn.onclick = () => { 
-            currentPage = i; 
-            searchData(); 
-        };
+        btn.onclick = () => searchData(i);
         
         pagination.appendChild(btn);
     }
@@ -150,7 +150,6 @@ function clearSearch() {
     document.getElementById("s_row").value = "";
     document.getElementById("s_grave").value = "";
     
-    currentPage = 1;
     searchData();
 }
 
