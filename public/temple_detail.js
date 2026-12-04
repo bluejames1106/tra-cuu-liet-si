@@ -2,6 +2,17 @@
    TEMPLE_DETAIL.JS - Hiển thị chi tiết liệt sĩ trong Đền thờ và sơ đồ vị trí
    ========================================================================== */
 
+const maxGridCells = 4096; // Tính cả các ô tiêu đề.
+
+function parseShrineCoordinate(value) {
+    if (typeof value !== "string" && typeof value !== "number") return null;
+    const text = String(value).trim();
+    if (!/^\+?[0-9]+$/.test(text)) return null;
+
+    const coordinate = Number(text);
+    return Number.isSafeInteger(coordinate) && coordinate > 0 ? coordinate : null;
+}
+
 // Tải chi tiết dữ liệu khi mở trang
 window.onload = async function() {
     const urlParams = new URLSearchParams(window.location.search);
@@ -47,14 +58,21 @@ window.onload = async function() {
         // ==========================================
         // XỬ LÝ VẼ SƠ ĐỒ VỊ TRÍ (MA TRẬN HÀNG/CỘT)
         // ==========================================
-        const targetRow = parseInt(data.row);
-        const targetCol = parseInt(data.col);
+        const targetRow = parseShrineCoordinate(data.row);
+        const targetCol = parseShrineCoordinate(data.col);
         const gridElement = document.getElementById("shrine_grid");
         const statusElement = document.getElementById("map_status");
 
-        // Xử lý ngoại lệ nếu thiếu dữ liệu Hàng/Cột
-        if (isNaN(targetRow) || isNaN(targetCol) || targetRow <= 0 || targetCol <= 0) {
-            statusElement.innerText = "⚠️ Chưa cập nhật thông tin Hàng/Cột cụ thể trong cơ sở dữ liệu để vẽ sơ đồ.";
+        const validCoordinates = targetRow !== null && targetCol !== null;
+        const maxRows = Math.max(8, (targetRow ?? 0) + 2);
+        const maxCols = Math.max(12, (targetCol ?? 0) + 2);
+        const gridTooLarge = (maxRows + 1) * (maxCols + 1) > maxGridCells;
+
+        if (!validCoordinates || gridTooLarge) {
+            statusElement.textContent = validCoordinates
+                ? "⚠️ Vị trí vượt giới hạn hiển thị sơ đồ. Vui lòng kiểm tra lại Hàng/Cột."
+                : "⚠️ Chưa có thông tin Hàng/Cột hợp lệ để vẽ sơ đồ.";
+            gridElement.replaceChildren();
             gridElement.style.display = "none";
         } else {
             // Hiển thị chú thích sơ đồ
@@ -63,10 +81,6 @@ window.onload = async function() {
             position.textContent = `${boardText} — Hàng ${targetRow}, Cột ${targetCol}`;
             statusElement.replaceChildren("Vị trí hiển thị: ", position, " (Biểu tượng ★ nổi bật).");
             
-            // Tính toán kích thước lưới ma trận
-            const maxRows = Math.max(8, targetRow + 2); 
-            const maxCols = Math.max(12, targetCol + 2);
-
             // Tạo hàng tiêu đề trên cùng
             const gridBody = document.createElement("tbody");
             const header = gridBody.insertRow();
