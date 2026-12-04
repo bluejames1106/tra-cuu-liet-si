@@ -44,5 +44,19 @@ Hệ thống tra cứu và quản lý hồ sơ liệt sĩ Phước An, hỗ tr�
 │   └── [images]                # Hình ảnh đồ họa (nghiatrang.jpg, dentholietsi.jpg, hoasen.jpg,...)
 │
 ├── server.js                   # Entry point backend: Cấu hình Express, API Routes & kết nối CSDL PostgreSQL
+├── data-sync.js                # Nhập CSV và đồng bộ hai bảng PostgreSQL
 ├── package.json                # Quản lý các gói phụ thuộc (Dependencies) & Scripts
 └── package-lock.json           # Khóa phiên bản phụ thuộc
+```
+
+## Đồng bộ dữ liệu
+
+Máy chủ tự đồng bộ khi khởi động. Để gọi đồng bộ từ xa, đặt biến môi trường
+`SYNC_TOKEN` trên máy chủ và gửi cùng giá trị qua header `Authorization: Bearer <token>`
+khi gọi `POST /api/sync-webhook` hoặc `GET /api/sync-data`.
+Nếu Google Sheets hoặc PostgreSQL gặp lỗi trong lúc đồng bộ, hệ thống tiếp tục dùng
+dữ liệu đã lưu trước đó.
+
+Để tra cứu theo Khu/Lô, thêm và điền cột **Khu/Lô** vào hàng tiêu đề của Sheet mộ phần.
+Cũng có thể dùng hai cột **Khu** và **Lô**. Giữ nguyên thứ tự các cột hiện có và chạy đồng bộ
+sau khi cập nhật. Các hồ sơ chưa có giá trị Khu/Lô vẫn tra cứu được theo tên, hàng hoặc số mộ.
