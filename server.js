@@ -82,6 +82,16 @@ function formatSearchPattern(text) {
     return `%${words.join('%')}%`;
 }
 
+const trimmedOrdinal = String.raw`BTRIM(so_tt, E' \t\n\r\f\x0b')`;
+// NUMERIC của PostgreSQL chấp nhận tối đa 131072 chữ số trước dấu thập phân.
+const orderByOrdinal = `
+    ORDER BY CASE
+        WHEN ${trimmedOrdinal} ~ '^[+-]?[0-9]+$'
+            AND LENGTH(LTRIM(${trimmedOrdinal}, '+-')) <= 131072
+        THEN ${trimmedOrdinal}::numeric
+    END ASC NULLS LAST, id_db ASC
+`;
+
 async function synchronize() {
     const counts = await syncData(pool);
     if (counts) {
@@ -114,7 +124,7 @@ app.get('/api/martyrs', async (req, res) => {
         if (row && row.trim()) { sql += ` AND ${unaccentSQL('hang')} LIKE ${unaccentSQL(`$${paramIndex}`)}`; values.push(formatSearchPattern(row)); paramIndex++; }
         if (grave && grave.trim()) { sql += ` AND so_mo ILIKE $${paramIndex}`; values.push(`%${grave.trim()}%`); paramIndex++; }
         
-        sql += " ORDER BY CAST(NULLIF(TRIM(so_tt), '') AS INT) ASC NULLS LAST";
+        sql += orderByOrdinal;
         const result = await pool.query(sql, values); // Thực thi câu lệnh truy vấn xuống cơ sở dữ liệu
         
         cache.set(cacheKey, result.rows); // Lưu kết quả vào bộ nhớ tạm
@@ -151,7 +161,7 @@ app.get('/api/shrine-martyrs', async (req, res) => {
         if (home && home.trim()) { sql += ` AND ${unaccentSQL('que_quan')} LIKE ${unaccentSQL(`$${paramIndex}`)}`; values.push(formatSearchPattern(home)); paramIndex++; }
         if (deathYear && deathYear.trim()) { sql += ` AND nam_hy_sinh ILIKE $${paramIndex}`; values.push(`%${deathYear.trim()}%`); paramIndex++; }
         
-        sql += " ORDER BY CAST(NULLIF(TRIM(so_tt), '') AS INT) ASC NULLS LAST";
+        sql += orderByOrdinal;
         const result = await pool.query(sql, values);
         
         cache.set(cacheKey, result.rows);
