@@ -46,6 +46,10 @@ async function initializeDatabase(pool) {
             PRIMARY KEY (collection, source_key),
             UNIQUE (collection, record_id)
         );
+        CREATE TABLE IF NOT EXISTS shrine_tab_counts (
+            gid TEXT PRIMARY KEY,
+            record_count INTEGER NOT NULL CHECK (record_count >= 0)
+        );
         CREATE INDEX IF NOT EXISTS idx_liet_si_ten ON danh_sach_liet_si (ho_va_ten);
         CREATE INDEX IF NOT EXISTS idx_den_ten ON danh_sach_trong_den (ho_va_ten);
     `);
@@ -134,8 +138,8 @@ async function readGraveRows() {
     }));
 }
 
-async function readShrineRows() {
-    const records = [];
+async function readShrineTabs() {
+    const tabs = [];
     for (const gid of shrineGids) {
         const { header, rows } = await fetchCSV(shrineSheet + gid, `đền thờ, gid ${gid}`);
         const sourceIdIndex = header.indexOf('mahoso');
@@ -146,6 +150,7 @@ async function readShrineRows() {
         }
         const fieldIndexes = [ordinal, name, birth, home, death, unit, header.indexOf('danhhieu'),
             header.indexOf('bang'), rowIndex, col, header.indexOf('tieusu')];
+        const records = [];
         for (const row of rows) {
             if (row[name]) {
                 records.push({
@@ -154,8 +159,33 @@ async function readShrineRows() {
                 });
             }
         }
+        tabs.push({ gid, records });
     }
-    return records;
+    return tabs;
+}
+
+async function checkShrineTabs(client, tabs) {
+    const emptyGids = new Set(tabs.filter(tab => !tab.records.length).map(tab => tab.gid));
+    if (!emptyGids.size) return null;
+
+    const { rows: previousCounts } = await client.query('SELECT gid, record_count FROM shrine_tab_counts');
+    const missingGids = previousCounts.filter(tab => emptyGids.has(tab.gid) && tab.record_count > 0)
+        .map(tab => tab.gid);
+    if (missingGids.length) {
+        throw new Error(`Tab đền thờ ${missingGids.join(', ')} đột ngột không còn hồ sơ. Dừng đồng bộ để giữ dữ liệu cũ.`);
+    }
+
+    // Khi nâng cấp, chưa biết hồ sơ cũ thuộc tab nào. Chỉ chấp nhận tab trống nếu không phải xóa hồ sơ cũ.
+    return previousCounts.length ? null
+        : `Chưa có lịch sử cho tab đền thờ trống (${[...emptyGids].join(', ')}). Đồng bộ sẽ xóa hồ sơ đang lưu.`;
+}
+
+async function saveShrineTabCounts(client, tabs) {
+    await client.query('DELETE FROM shrine_tab_counts');
+    await client.query(`
+        INSERT INTO shrine_tab_counts (gid, record_count)
+        SELECT * FROM unnest($1::text[], $2::integer[])
+    `, [tabs.map(tab => tab.gid), tabs.map(tab => tab.records.length)]);
 }
 
 function hash(value) {
@@ -236,7 +266,7 @@ function identifyIncoming(rows, identityIndexes, knownKeys, legacyIds) {
     return records;
 }
 
-async function saveRows(client, table, columns, identityColumns, rows) {
+async function saveRows(client, table, columns, identityColumns, rows, rejectDeletionReason = null) {
     const identityIndexes = identityColumns.map(column => columns.indexOf(column));
     const registered = await client.query('SELECT source_key FROM martyr_record_ids WHERE collection = $1', [table]);
     const knownKeys = new Set(registered.rows.map(row => row.source_key));
@@ -274,9 +304,15 @@ async function saveRows(client, table, columns, identityColumns, rows) {
         ON CONFLICT (id_db) DO UPDATE SET ${assignments}
         RETURNING id_db
     `, params);
+    const retainedIds = [saved.rows.map(row => row.id_db)];
+    const omittedRows = `FROM ${table} WHERE NOT (id_db = ANY($1::int[]))`;
+    if (rejectDeletionReason) {
+        const { rows: [check] } = await client.query(`SELECT EXISTS (SELECT 1 ${omittedRows}) AS would_delete`,
+            retainedIds);
+        if (check.would_delete) throw new Error(rejectDeletionReason);
+    }
     // Xóa hồ sơ đã rút khỏi nguồn, nhưng giữ ánh xạ để ID cũ không sang hồ sơ khác.
-    await client.query(`DELETE FROM ${table} WHERE NOT (id_db = ANY($1::int[]))`,
-        [saved.rows.map(row => row.id_db)]);
+    await client.query(`DELETE ${omittedRows}`, retainedIds);
 }
 
 async function syncData(pool) {
@@ -287,13 +323,16 @@ async function syncData(pool) {
         if (!lock.rows[0].acquired) return null;
 
         const graves = await readGraveRows();
-        const shrine = await readShrineRows();
+        const shrineTabs = await readShrineTabs();
+        const shrine = shrineTabs.flatMap(tab => tab.records);
         if (!graves.length || !shrine.length) throw new Error('Một danh sách liệt sĩ không có dữ liệu');
 
         await client.query('BEGIN');
         try {
+            const rejectDeletionReason = await checkShrineTabs(client, shrineTabs);
             await saveRows(client, 'danh_sach_liet_si', graveColumns, graveIdentity, graves);
-            await saveRows(client, 'danh_sach_trong_den', shrineColumns, shrineIdentity, shrine);
+            await saveRows(client, 'danh_sach_trong_den', shrineColumns, shrineIdentity, shrine, rejectDeletionReason);
+            await saveShrineTabCounts(client, shrineTabs);
             await client.query('COMMIT');
         } catch (error) {
             await client.query('ROLLBACK');

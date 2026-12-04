@@ -57,6 +57,11 @@ khi gọi `POST /api/sync-webhook` hoặc `GET /api/sync-data`.
 Nếu Google Sheets hoặc PostgreSQL gặp lỗi trong lúc đồng bộ, hệ thống tiếp tục dùng
 dữ liệu đã lưu trước đó.
 
+Nếu một tab đền thờ từng có hồ sơ nhưng CSV mới chỉ còn tiêu đề hoặc không còn tên
+liệt sĩ, hệ thống dừng cả lượt đồng bộ và ghi ID tab vào nhật ký. Số hồ sơ của từng
+tab được ghi lại sau một lượt đồng bộ thành công. Trong lần đầu nâng cấp, hệ thống
+chỉ chấp nhận tab trống khi việc đồng bộ không xóa hồ sơ đền thờ đang lưu.
+
 Liên kết hồ sơ giữ cùng ID khi đổi thứ tự dòng hoặc đánh lại số thứ tự. Có thể thêm
 cột **Mã hồ sơ** vào Sheet mộ phần hoặc các tab đền thờ. Dùng mã duy nhất trong từng
 danh sách và giữ nguyên mã khi sửa hồ sơ. Nếu bổ sung mã cho hồ sơ đã có, đồng bộ
