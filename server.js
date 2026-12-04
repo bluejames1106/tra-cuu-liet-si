@@ -2,6 +2,7 @@
 const express = require('express'); // Nhập framework Express để xây dựng ứng dụng web và API server
 const { Pool } = require('pg'); // Nhập thư viện pg (Pool) để kết nối và thao tác với cơ sở dữ liệu PostgreSQL
 const cors = require('cors'); // Nhập middleware CORS cho phép các tên miền khác nhau gọi API tới server
+const { readFileSync } = require('node:fs');
 const path = require('path'); // Nhập thư viện path của Node.js để xử lý đường dẫn thư mục và tập tin
 const http = require('http'); // Nhập thư viện http gốc để tạo HTTP server chạy chung với Express
 const { Server } = require('socket.io'); // Nhập thư viện Socket.io để làm tính năng đếm người online thời gian thực
@@ -61,9 +62,34 @@ io.on('connection', (socket) => {
 
 
 // --- 1. CẤU HÌNH KẾT NỐI POSTGRESQL ---
+function postgresConnectionOptions() {
+    const url = process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL) : undefined;
+    const params = url?.searchParams;
+    const ssl = { rejectUnauthorized: true };
+    const hostname = params?.getAll('host').at(-1)
+        || (url ? decodeURIComponent(url.hostname) : '') || process.env.PGHOST;
+    // pg chỉ đặt SNI cho tên miền. Truyền cả địa chỉ IP đích để TLS xác minh đúng chứng chỉ.
+    if (hostname) ssl.host = hostname.replace(/^\[|\]$/g, '');
+    const configuredCA = process.env.DATABASE_CA?.replace(/\\r\\n|\\n/g, '\n').trim();
+
+    // Tách tùy chọn TLS khỏi URL để pg không ghi đè cấu hình xác minh chứng chỉ.
+    const tlsFiles = { sslrootcert: 'ca', sslcert: 'cert', sslkey: 'key' };
+    for (const [parameter, field] of Object.entries(tlsFiles)) {
+        const filename = params?.getAll(parameter).at(-1);
+        if (filename && (field !== 'ca' || !configuredCA)) {
+            ssl[field] = readFileSync(filename, 'utf8');
+        }
+        params?.delete(parameter);
+    }
+    if (configuredCA) ssl.ca = configuredCA;
+
+    const sslnegotiation = params?.getAll('sslnegotiation').at(-1);
+    for (const parameter of ['ssl', 'sslmode', 'sslnegotiation']) params?.delete(parameter);
+    return { connectionString: url?.toString(), ssl, sslnegotiation };
+}
+
 const pool = new Pool({
-    connectionString: process.env.DATABASE_URL, // Chuỗi kết nối cơ sở dữ liệu PostgreSQL lấy từ biến môi trường
-    ssl: { rejectUnauthorized: false }, // Bật bảo mật SSL cho phép kết nối an toàn với cơ sở dữ liệu trên cloud (Render, Supabase...)
+    ...postgresConnectionOptions(),
     max: 30, // Tăng giới hạn số lượng kết nối đồng thời trong hàng đợi lên 30 để chịu tải tốt hơn
     idleTimeoutMillis: 30000, // Thời gian tự động đóng kết nối thừa nếu không dùng tới
     connectionTimeoutMillis: 2000, // Thời gian chờ tối đa khi kết nối vào database
