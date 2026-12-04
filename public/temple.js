@@ -3,7 +3,7 @@
    ========================================================================== */
 
 let currentPage = 1;
-const rowsPerPage = 20;
+let pendingSearch;
 
 // Khởi tạo trang: tải dữ liệu ban đầu và gán sự kiện tìm kiếm
 window.onload = function() {
@@ -15,7 +15,6 @@ window.onload = function() {
         input.addEventListener('keypress', function(event) {
             if (event.key === 'Enter') {
                 event.preventDefault();
-                currentPage = 1;
                 renderTable();
             }
         });
@@ -32,9 +31,12 @@ function showTableMessage(tableBody, message, style = "") {
 }
 
 // Gửi yêu cầu lấy dữ liệu và hiển thị lên bảng
-async function renderTable() {
+async function renderTable(page = 1) {
     const tableBody = document.getElementById("tableBody");
     if (!tableBody) return;
+    pendingSearch?.abort();
+    const request = new AbortController();
+    pendingSearch = request;
     showTableMessage(tableBody, "Đang tải dữ liệu từ cơ sở dữ liệu...");
 
     // Thu thập tham số từ các ô nhập liệu
@@ -48,28 +50,29 @@ async function renderTable() {
             name: sName,
             birth: sBirth,
             home: sHome,
-            deathYear: sDeath
+            deathYear: sDeath,
+            page
         });
         
-        const response = await fetch(`/api/shrine-martyrs?${queryParams.toString()}`);
+        const response = await fetch(`/api/shrine-martyrs?${queryParams.toString()}`, { signal: request.signal });
         if (!response.ok) throw new Error("Lỗi tải dữ liệu");
         
-        const filteredData = await response.json();
+        const { items, page: selectedPage, pageSize, totalPages } = await response.json();
+        if (request.signal.aborted) return;
+        currentPage = selectedPage;
 
         // Xử lý thông báo khi không có kết quả phù hợp
-        if (filteredData.length === 0) {
+        if (items.length === 0) {
             showTableMessage(tableBody, "Không tìm thấy thông tin phù hợp!", "color: red; font-weight: bold;");
             renderPagination(0);
             return;
         }
 
-        // Phân nhỏ dữ liệu hiển thị theo trang hiện tại
-        const startIndex = (currentPage - 1) * rowsPerPage;
-        const pageData = filteredData.slice(startIndex, startIndex + rowsPerPage);
+        const startIndex = (selectedPage - 1) * pageSize;
 
         // Vẽ cấu trúc hàng dữ liệu
         const rows = document.createDocumentFragment();
-        pageData.forEach((item, index) => {
+        items.forEach((item, index) => {
             const row = document.createElement("tr");
             row.insertCell().textContent = startIndex + index + 1;
 
@@ -87,8 +90,9 @@ async function renderTable() {
         });
         tableBody.replaceChildren(rows);
 
-        renderPagination(filteredData.length);
+        renderPagination(totalPages);
     } catch (error) {
+        if (request.signal.aborted) return;
         console.error("Lỗi kết nối:", error);
         showTableMessage(tableBody, "Không thể kết nối với máy chủ SQL!", "color: red;");
         window.location.href = "error.html";
@@ -96,8 +100,7 @@ async function renderTable() {
 }
 
 // Khởi tạo và hiển thị thanh phân trang dạng thu gọn
-function renderPagination(totalRows) {
-    const pageCount = Math.ceil(totalRows / rowsPerPage);
+function renderPagination(pageCount) {
     const pagination = document.getElementById("pagination");
     if (!pagination) return;
     pagination.replaceChildren();
@@ -110,8 +113,7 @@ function renderPagination(totalRows) {
         let prevBtn = document.createElement("button");
         prevBtn.innerText = "«";
         prevBtn.onclick = () => { 
-            currentPage--; 
-            renderTable(); 
+            renderTable(currentPage - 1);
             scrollToTable();
         };
         pagination.appendChild(prevBtn);
@@ -143,8 +145,7 @@ function renderPagination(totalRows) {
             btn.innerText = page;
             if (page === currentPage) btn.className = "active";
             btn.onclick = () => { 
-                currentPage = page; 
-                renderTable(); 
+                renderTable(page);
                 scrollToTable();
             };
             pagination.appendChild(btn);
@@ -156,8 +157,7 @@ function renderPagination(totalRows) {
         let nextBtn = document.createElement("button");
         nextBtn.innerText = "»";
         nextBtn.onclick = () => { 
-            currentPage++; 
-            renderTable(); 
+            renderTable(currentPage + 1);
             scrollToTable();
         };
         pagination.appendChild(nextBtn);
@@ -207,7 +207,6 @@ function clearSearch() {
     document.getElementById("t_birth").value = "";
     document.getElementById("t_home").value = "";
     document.getElementById("t_deathYear").value = "";
-    currentPage = 1;
     renderTable();
 }
 

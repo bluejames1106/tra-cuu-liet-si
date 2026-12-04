@@ -92,6 +92,45 @@ const orderByOrdinal = `
     END ASC NULLS LAST, id_db ASC
 `;
 
+const searchPageSize = 20;
+
+function parseSearchPage(value) {
+    if (value === undefined) return null;
+    if (typeof value !== 'string' || !/^[0-9]+$/.test(value)) return NaN;
+    const page = Number(value);
+    return Number.isSafeInteger(page) && page > 0 ? page : NaN;
+}
+
+async function querySearch(sql, values, page) {
+    const orderedSql = sql + orderByOrdinal;
+    if (page === null) {
+        const { rows } = await pool.query(orderedSql, values);
+        return rows;
+    }
+
+    // Đếm và đọc trang trong một câu lệnh để cả hai dùng cùng một bản dữ liệu.
+    const pageParameter = `$${values.length + 1}`;
+    const { rows: [result] } = await pool.query(`
+        WITH matches AS (
+            SELECT COUNT(*)::integer AS total FROM (${sql}) AS filtered
+        ), selected_page AS (
+            SELECT total,
+                LEAST(${pageParameter}::bigint, 1 + GREATEST(total - 1, 0) / ${searchPageSize})::int AS page
+            FROM matches
+        )
+        SELECT total, page, COALESCE((
+            SELECT json_agg(item)
+            FROM (
+                ${orderedSql}
+                LIMIT ${searchPageSize}
+                OFFSET (((SELECT page FROM selected_page) - 1) * ${searchPageSize})
+            ) AS item
+        ), '[]'::json) AS items
+        FROM selected_page
+    `, [...values, page]);
+    return { ...result, pageSize: searchPageSize, totalPages: Math.ceil(result.total / searchPageSize) };
+}
+
 async function synchronize() {
     const counts = await syncData(pool);
     if (counts) {
@@ -104,6 +143,9 @@ async function synchronize() {
 
 // --- 3. API TRA CỨU: MỘ PHẦN (Có tích hợp Cache và tối ưu tìm kiếm) ---
 app.get('/api/martyrs', async (req, res) => {
+    const page = parseSearchPage(req.query.page);
+    if (Number.isNaN(page)) return res.status(400).json({ error: 'Số trang phải là số nguyên dương hợp lệ' });
+
     try {
         const cache = searchCache;
         const cacheKey = JSON.stringify(req.query);
@@ -124,13 +166,12 @@ app.get('/api/martyrs', async (req, res) => {
         if (row && row.trim()) { sql += ` AND ${unaccentSQL('hang')} LIKE ${unaccentSQL(`$${paramIndex}`)}`; values.push(formatSearchPattern(row)); paramIndex++; }
         if (grave && grave.trim()) { sql += ` AND so_mo ILIKE $${paramIndex}`; values.push(`%${grave.trim()}%`); paramIndex++; }
         
-        sql += orderByOrdinal;
-        const result = await pool.query(sql, values); // Thực thi câu lệnh truy vấn xuống cơ sở dữ liệu
+        const result = await querySearch(sql, values, page);
         
-        cache.set(cacheKey, result.rows); // Lưu kết quả vào bộ nhớ tạm
+        cache.set(cacheKey, result); // Lưu kết quả vào bộ nhớ tạm
         setTimeout(() => cache.delete(cacheKey), 30000); // Sau 30 giây tự động xóa cache này đi để cập nhật mới nếu cần
 
-        res.json(result.rows);
+        res.json(result);
     } catch (err) { 
         console.error(err);
         res.status(500).json({ error: "Lỗi Server API Mộ phần" }); 
@@ -140,6 +181,9 @@ app.get('/api/martyrs', async (req, res) => {
 
 // --- 4. API TRA CỨU: TRONG ĐỀN THỜ ---
 app.get('/api/shrine-martyrs', async (req, res) => {
+    const page = parseSearchPage(req.query.page);
+    if (Number.isNaN(page)) return res.status(400).json({ error: 'Số trang phải là số nguyên dương hợp lệ' });
+
     try {
         const cache = searchCache;
         const cacheKey = 'shrine_' + JSON.stringify(req.query);
@@ -161,13 +205,12 @@ app.get('/api/shrine-martyrs', async (req, res) => {
         if (home && home.trim()) { sql += ` AND ${unaccentSQL('que_quan')} LIKE ${unaccentSQL(`$${paramIndex}`)}`; values.push(formatSearchPattern(home)); paramIndex++; }
         if (deathYear && deathYear.trim()) { sql += ` AND nam_hy_sinh ILIKE $${paramIndex}`; values.push(`%${deathYear.trim()}%`); paramIndex++; }
         
-        sql += orderByOrdinal;
-        const result = await pool.query(sql, values);
+        const result = await querySearch(sql, values, page);
         
-        cache.set(cacheKey, result.rows);
+        cache.set(cacheKey, result);
         setTimeout(() => cache.delete(cacheKey), 30000);
 
-        res.json(result.rows);
+        res.json(result);
     } catch (err) { 
         console.error(err);
         res.status(500).json({ error: "Lỗi Server API Đền Thờ" }); 
