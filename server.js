@@ -7,6 +7,7 @@ const path = require('path'); // Nhập thư viện path của Node.js để x�
 const http = require('http'); // Nhập thư viện http gốc để tạo HTTP server chạy chung với Express
 const { Server } = require('socket.io'); // Nhập thư viện Socket.io để làm tính năng đếm người online thời gian thực
 const { timingSafeEqual } = require('node:crypto');
+const { isIP } = require('node:net');
 const { initializeDatabase, syncData } = require('./data-sync');
 
 const app = express(); // Khởi tạo ứng dụng Express
@@ -14,6 +15,9 @@ const server = http.createServer(app); // Tạo HTTP server dựa trên ứng d�
 const io = new Server(server); // Gắn Socket.io vào HTTP server
 
 const port = process.env.PORT || 3000; // Đặt cổng chạy server, lấy từ biến môi trường của cloud hoặc mặc định là 3000
+
+const trustedProxies = (process.env.TRUST_PROXY || '').split(',').map(proxy => proxy.trim()).filter(Boolean);
+if (trustedProxies.length) app.set('trust proxy', trustedProxies);
 
 app.use(cors()); // Cho phép tất cả các nguồn gửi yêu cầu CORS tới server này
 app.use(express.json()); // Cấu hình middleware để server tự động đọc và phân tích dữ liệu dạng JSON từ request gửi lên
@@ -23,25 +27,29 @@ app.use(express.static(path.join(__dirname, 'public'))); // Cấu hình thư m�
 // --- BỘ NHỚ TẠM VÀ CHỐNG SPAM (GIẢM TẢI DATABASE) ---
 let searchCache = new Map(); // Lưu tạm kết quả tìm kiếm vào RAM để khi nhiều người tìm cùng 1 từ khóa sẽ trả về ngay mà không cần query lại DB
 const requestTracker = new Map(); // Theo dõi số lượng request từ từng địa chỉ IP để chống spam
+const requestWindowMs = 1000;
+const requestTrackerCleanup = setInterval(() => {
+    const now = performance.now();
+    for (const [ip, { expiresAt }] of requestTracker) {
+        if (expiresAt <= now) requestTracker.delete(ip);
+    }
+}, requestWindowMs).unref();
+server.once('close', () => clearInterval(requestTrackerCleanup));
 
 // Middleware chặn spam: Giới hạn nếu 1 IP gửi quá 15 request/giây sẽ tạm thời bị chặn để bảo vệ Database
 app.use('/api/', (req, res, next) => {
-    const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress;
-    const now = Date.now();
-    
-    if (!requestTracker.has(ip)) {
-        requestTracker.set(ip, { count: 1, startTime: now });
-    } else {
-        const data = requestTracker.get(ip);
-        if (now - data.startTime < 1000) {
-            data.count++;
-            if (data.count > 15) {
-                return res.status(429).json({ error: "Bạn đang thao tác quá nhanh, vui lòng từ từ!" });
-            }
-        } else {
-            data.count = 1;
-            data.startTime = now;
-        }
+    const clientAddress = req.ip;
+    const ip = isIP(clientAddress || '') ? clientAddress : req.socket.remoteAddress;
+    const now = performance.now();
+
+    let counter = requestTracker.get(ip);
+    if (!counter || counter.expiresAt <= now) {
+        counter = { count: 0, expiresAt: now + requestWindowMs };
+        requestTracker.set(ip, counter);
+    }
+    counter.count++;
+    if (counter.count > 15) {
+        return res.status(429).json({ error: "Bạn đang thao tác quá nhanh, vui lòng từ từ!" });
     }
     next();
 });
