@@ -75,3 +75,11 @@ hồ sơ đó được giữ lại để có thể khôi phục khi hồ sơ xu�
 Để tra cứu theo Khu/Lô, thêm và điền cột **Khu/Lô** vào hàng tiêu đề của Sheet mộ phần.
 Cũng có thể dùng hai cột **Khu** và **Lô**. Giữ nguyên thứ tự các cột hiện có và chạy đồng bộ
 sau khi cập nhật. Các hồ sơ chưa có giá trị Khu/Lô vẫn tra cứu được theo tên, hàng hoặc số mộ.
+
+## Giới hạn truy cập API
+
+API cho phép tối đa 15 yêu cầu mỗi giây cho mỗi địa chỉ IP. Khi có proxy, đặt
+biến môi trường `TRUST_PROXY` thành danh sách IP hoặc CIDR của các proxy tin cậy,
+phân cách bằng dấu phẩy. Ví dụ `TRUST_PROXY=127.0.0.1,::1` cho proxy chạy cùng máy.
+Proxy ở biên phải ghi đè `X-Forwarded-For` bằng thông tin kết nối mà nó xác nhận.
+Khi để trống `TRUST_PROXY`, ứng dụng lấy IP của kết nối trực tiếp.
