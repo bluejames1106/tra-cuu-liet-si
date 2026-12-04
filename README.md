@@ -49,6 +49,17 @@ Hệ thống tra cứu và quản lý hồ sơ liệt sĩ Phước An, hỗ tr�
 └── package-lock.json           # Khóa phiên bản phụ thuộc
 ```
 
+## Kết nối PostgreSQL
+
+Máy chủ kết nối PostgreSQL qua TLS và xác minh chứng chỉ máy chủ. Dùng hostname
+khớp với chứng chỉ trong `DATABASE_URL`.
+
+Nếu PostgreSQL dùng CA riêng, đặt `DATABASE_CA` thành nội dung chứng chỉ CA dạng
+PEM. Biến này chấp nhận xuống dòng thật hoặc ký tự `\n` được lưu dưới dạng văn bản.
+Cũng có thể chỉ đến tệp CA qua tham số `sslrootcert` trong `DATABASE_URL`.
+Khi cấu hình cả hai, `DATABASE_CA` được ưu tiên. Nếu cả hai để trống, ứng dụng dùng
+kho CA mặc định của Node.js.
+
 ## Đồng bộ dữ liệu
 
 Máy chủ tự đồng bộ khi khởi động. Để gọi đồng bộ từ xa, đặt biến môi trường
