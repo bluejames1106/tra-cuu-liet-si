@@ -5,6 +5,8 @@ const cors = require('cors'); // Nhập middleware CORS cho phép các tên mi�
 const path = require('path'); // Nhập thư viện path của Node.js để xử lý đường dẫn thư mục và tập tin
 const http = require('http'); // Nhập thư viện http gốc để tạo HTTP server chạy chung với Express
 const { Server } = require('socket.io'); // Nhập thư viện Socket.io để làm tính năng đếm người online thời gian thực
+const { timingSafeEqual } = require('node:crypto');
+const { initializeDatabase, syncData } = require('./data-sync');
 
 const app = express(); // Khởi tạo ứng dụng Express
 const server = http.createServer(app); // Tạo HTTP server dựa trên ứng dụng Express
@@ -18,7 +20,7 @@ app.use(express.static(path.join(__dirname, 'public'))); // Cấu hình thư m�
 
 
 // --- BỘ NHỚ TẠM VÀ CHỐNG SPAM (GIẢM TẢI DATABASE) ---
-const searchCache = new Map(); // Lưu tạm kết quả tìm kiếm vào RAM để khi nhiều người tìm cùng 1 từ khóa sẽ trả về ngay mà không cần query lại DB
+let searchCache = new Map(); // Lưu tạm kết quả tìm kiếm vào RAM để khi nhiều người tìm cùng 1 từ khóa sẽ trả về ngay mà không cần query lại DB
 const requestTracker = new Map(); // Theo dõi số lượng request từ từng địa chỉ IP để chống spam
 
 // Middleware chặn spam: Giới hạn nếu 1 IP gửi quá 15 request/giây sẽ tạm thời bị chặn để bảo vệ Database
@@ -69,124 +71,48 @@ const pool = new Pool({
 
 
 // --- HÀM HỖ TRỢ XỬ LÝ CHUỖI VÀ TÌM KIẾM ---
-const unaccentSQL = (column) => `translate(LOWER(${column}), 'áàảãạăắằẳẵặâấầẩẫậéèẻẽẹêếềểễệíìỉĩịóòỏõọôốồổỗộơớờởỡợúùủũụưứừửữựýỳỷỹỵđ', 'aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyyyd')`;
+const vietnameseLetters = 'áàảãạăắằẳẵặâấầẩẫậéèẻẽẹêếềểễệíìỉĩịóòỏõọôốồổỗộơớờởỡợúùủũụưứừửữựýỳỷỹỵđ';
+const plainVietnameseLetters = 'aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyyd';
+const unaccentSQL = column => `translate(LOWER(${column}), '${vietnameseLetters + vietnameseLetters.toUpperCase()}', '${plainVietnameseLetters.repeat(2)}')`;
 
 // Hàm xử lý từ khóa tìm kiếm: tách các từ ra để tìm linh hoạt theo nhiều thứ tự từ khác nhau
 function formatSearchPattern(text) {
     if (!text || !text.trim()) return '';
-    const words = text.trim().split(/\s+/);
+    const words = text.trim().normalize('NFC').split(/\s+/);
     return `%${words.join('%')}%`;
 }
 
-// Hàm cắt chuỗi file CSV dòng dữ liệu thô từ Google Sheets thành các cột riêng biệt
-function parseCSVRow(rowText) {
-    const result = [];
-    let current = '';
-    let inQuotes = false;
-    for (let i = 0; i < rowText.length; i++) {
-        const char = rowText[i];
-        if (char === '"') inQuotes = !inQuotes;
-        else if (char === ',' && !inQuotes) {
-            result.push(current.trim().replace(/^"|"$/g, '').replace(/""/g, '"'));
-            current = '';
-        } else current += char;
+const trimmedOrdinal = String.raw`BTRIM(so_tt, E' \t\n\r\f\x0b')`;
+// NUMERIC của PostgreSQL chấp nhận tối đa 131072 chữ số trước dấu thập phân.
+const orderByOrdinal = `
+    ORDER BY CASE
+        WHEN ${trimmedOrdinal} ~ '^[+-]?[0-9]+$'
+            AND LENGTH(LTRIM(${trimmedOrdinal}, '+-')) <= 131072
+        THEN ${trimmedOrdinal}::numeric
+    END ASC NULLS LAST, id_db ASC
+`;
+
+async function synchronize() {
+    const counts = await syncData(pool);
+    if (counts) {
+        searchCache = new Map();
+        console.log(`Đã đồng bộ ${counts.graves} hồ sơ mộ phần và ${counts.shrine} hồ sơ đền thờ`);
     }
-    result.push(current.trim().replace(/^"|"$/g, '').replace(/""/g, '"'));
-    return result;
-}
-
-
-// --- 2. HÀM ĐỒNG BỘ DỮ LIỆU TỪ GOOGLE SHEETS ---
-async function dongBoToanBoDuLieu() {
-    const client = await pool.connect(); // Lấy một kết nối từ pool
-    try {
-        console.log("⏳ Đang bắt đầu tải dữ liệu từ Google Sheets...");
-        
-        // Tạo lại bảng chứa danh sách mộ phần liệt sĩ bên ngoài
-        await client.query('DROP TABLE IF EXISTS danh_sach_liet_si CASCADE;');
-        await client.query(`
-            CREATE TABLE danh_sach_liet_si (
-                id_db SERIAL PRIMARY KEY,
-                so_tt TEXT, ho_va_ten TEXT, nam_sinh TEXT, que_quan TEXT, 
-                hang TEXT, so_mo TEXT, don_vi TEXT, ngay_hy_sinh TEXT, noi_hy_sinh TEXT, tieu_su TEXT
-            );
-        `);
-        // Tải dữ liệu CSV từ Google Sheets mộ phần
-        const resNgoai = await fetch('https://docs.google.com/spreadsheets/d/1TbM4AzOCczRc_5nSlQY3iT5aOYXSAb2W5PTqjNJYx_U/export?format=csv&gid=0');
-        if (resNgoai.ok) {
-            const csvNgoai = await resNgoai.text();
-            const rowsNgoai = csvNgoai.split(/\r?\n/).slice(1);
-            for (let row of rowsNgoai) {
-                if (!row || row.trim() === '') continue;
-                const cols = parseCSVRow(row);
-                if (!cols[1] || cols[1].trim() === '') continue;
-                const values = Array.from({ length: 10 }, (_, i) => cols[i] || "");
-                await client.query(`INSERT INTO danh_sach_liet_si (so_tt, ho_va_ten, nam_sinh, que_quan, hang, so_mo, don_vi, ngay_hy_sinh, noi_hy_sinh, tieu_su) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, values);
-            }
-        }
-
-        // Tạo lại bảng danh sách liệt sĩ trong đền thờ
-        await client.query('DROP TABLE IF EXISTS danh_sach_trong_den CASCADE;');
-        await client.query(`
-            CREATE TABLE danh_sach_trong_den (
-                id_db SERIAL PRIMARY KEY,
-                so_tt TEXT, ho_va_ten TEXT, nam_sinh TEXT, que_quan TEXT, 
-                nam_hy_sinh TEXT, don_vi TEXT, danh_hieu TEXT, 
-                board TEXT, "row" TEXT, col TEXT, tieu_su TEXT
-            );
-        `);
-        
-        const shrineGids = ['0','1535376381','229682585','520701169','2030583334','1552740471','1389251803','1632293714','1118900454','562787330','931770250','63868212','2130958121','256922227','2097412071','1054116265','1299177025','1439180598','413166391','1756903717','164496961','2077216878','1022296475','1621758412','1552883430','304395981','1114052683','63106793','673908648','1869183334','52622078','763440068','598118087','65569213','954278689','1006110729','1948432892','434483961','989976984','1252658950','1937625546','513652196','1896480892','1853329247','436425650','665842120'];
-        // Lần lượt tải dữ liệu từ các trang (gid) của Google Sheets đền thờ
-        for (const gid of shrineGids) {
-            const resTrong = await fetch(`https://docs.google.com/spreadsheets/d/18KqyTFMNp_1hm4hQObfc7b8HtmsLLD6jkievCvYkF4U/export?format=csv&gid=${gid}`);
-            if (resTrong.ok) {
-                const csvTrong = await resTrong.text();
-                const rowsTrong = csvTrong.split(/\r?\n/).slice(1); 
-                for (let row of rowsTrong) {
-                    if (!row || row.trim() === '') continue;
-                    const cols = parseCSVRow(row);
-                    if (!cols[1] || cols[1].trim() === '') continue;
-                    
-                    const values = [
-                        cols[0] || "", cols[1] || "", cols[2] || "", cols[3] || "", 
-                        cols[4] || "", cols[5] || "", cols[9] || "", cols[10] || "", 
-                        cols[6] || "", cols[7] || "", cols[8] || ""
-                    ];
-
-                    await client.query(`
-                        INSERT INTO danh_sach_trong_den 
-                        (so_tt, ho_va_ten, nam_sinh, que_quan, nam_hy_sinh, don_vi, danh_hieu, board, "row", col, tieu_su) 
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-                    `, values);
-                }
-            }
-        }
-
-        // TẠO CHỈ MỤC (INDEX) TỐC ĐỘ CAO: Giúp database tìm kiếm tên cực nhanh khi hàng nghìn người tra cứu cùng lúc
-        await client.query(`CREATE INDEX IF NOT EXISTS idx_liet_si_ten ON danh_sach_liet_si (ho_va_ten);`);
-        await client.query(`CREATE INDEX IF NOT EXISTS idx_den_ten ON danh_sach_trong_den (ho_va_ten);`);
-
-        searchCache.clear(); // Xóa sạch bộ nhớ tạm khi vừa đồng bộ dữ liệu mới xong
-        console.log("✅ Đã hoàn tất đồng bộ toàn bộ dữ liệu và tối ưu Index!");
-    } catch (err) {
-        console.error("❌ Lỗi đồng bộ:", err.message);
-    } finally {
-        client.release(); // Trả lại kết nối cho pool
-    }
+    return counts;
 }
 
 
 // --- 3. API TRA CỨU: MỘ PHẦN (Có tích hợp Cache và tối ưu tìm kiếm) ---
 app.get('/api/martyrs', async (req, res) => {
     try {
+        const cache = searchCache;
         const cacheKey = JSON.stringify(req.query);
-        if (searchCache.has(cacheKey)) {
-            return res.json(searchCache.get(cacheKey)); // Nếu từ khóa này đã được tìm trước đó, lấy ngay kết quả từ RAM trả về
+        if (cache.has(cacheKey)) {
+            return res.json(cache.get(cacheKey)); // Nếu từ khóa này đã được tìm trước đó, lấy ngay kết quả từ RAM trả về
         }
 
         const { name, birth, home, area, row, grave } = req.query;
-        let sql = `SELECT id_db AS id, so_tt, ho_va_ten, nam_sinh, que_quan, hang, so_mo FROM danh_sach_liet_si WHERE 1=1`;
+        let sql = `SELECT id_db AS id, so_tt, ho_va_ten, nam_sinh, que_quan, khu_lo, hang, so_mo FROM danh_sach_liet_si WHERE 1=1`;
         const values = []; 
         let paramIndex = 1;
         
@@ -194,15 +120,15 @@ app.get('/api/martyrs', async (req, res) => {
         if (name && name.trim()) { sql += ` AND ${unaccentSQL('ho_va_ten')} LIKE ${unaccentSQL(`$${paramIndex}`)}`; values.push(formatSearchPattern(name)); paramIndex++; }
         if (birth && birth.trim()) { sql += ` AND nam_sinh ILIKE $${paramIndex}`; values.push(`%${birth.trim()}%`); paramIndex++; }
         if (home && home.trim()) { sql += ` AND ${unaccentSQL('que_quan')} LIKE ${unaccentSQL(`$${paramIndex}`)}`; values.push(formatSearchPattern(home)); paramIndex++; }
-        if (area && area.trim()) { sql += ` AND ${unaccentSQL('hang')} LIKE ${unaccentSQL(`$${paramIndex}`)}`; values.push(formatSearchPattern(area)); paramIndex++; }
+        if (area && area.trim()) { sql += ` AND ${unaccentSQL('khu_lo')} LIKE ${unaccentSQL(`$${paramIndex}`)}`; values.push(formatSearchPattern(area)); paramIndex++; }
         if (row && row.trim()) { sql += ` AND ${unaccentSQL('hang')} LIKE ${unaccentSQL(`$${paramIndex}`)}`; values.push(formatSearchPattern(row)); paramIndex++; }
         if (grave && grave.trim()) { sql += ` AND so_mo ILIKE $${paramIndex}`; values.push(`%${grave.trim()}%`); paramIndex++; }
         
-        sql += " ORDER BY CAST(NULLIF(TRIM(so_tt), '') AS INT) ASC NULLS LAST";
+        sql += orderByOrdinal;
         const result = await pool.query(sql, values); // Thực thi câu lệnh truy vấn xuống cơ sở dữ liệu
         
-        searchCache.set(cacheKey, result.rows); // Lưu kết quả vào bộ nhớ tạm
-        setTimeout(() => searchCache.delete(cacheKey), 30000); // Sau 30 giây tự động xóa cache này đi để cập nhật mới nếu cần
+        cache.set(cacheKey, result.rows); // Lưu kết quả vào bộ nhớ tạm
+        setTimeout(() => cache.delete(cacheKey), 30000); // Sau 30 giây tự động xóa cache này đi để cập nhật mới nếu cần
 
         res.json(result.rows);
     } catch (err) { 
@@ -215,9 +141,10 @@ app.get('/api/martyrs', async (req, res) => {
 // --- 4. API TRA CỨU: TRONG ĐỀN THỜ ---
 app.get('/api/shrine-martyrs', async (req, res) => {
     try {
+        const cache = searchCache;
         const cacheKey = 'shrine_' + JSON.stringify(req.query);
-        if (searchCache.has(cacheKey)) {
-            return res.json(searchCache.get(cacheKey));
+        if (cache.has(cacheKey)) {
+            return res.json(cache.get(cacheKey));
         }
 
         const { name, birth, home, deathYear } = req.query;
@@ -234,11 +161,11 @@ app.get('/api/shrine-martyrs', async (req, res) => {
         if (home && home.trim()) { sql += ` AND ${unaccentSQL('que_quan')} LIKE ${unaccentSQL(`$${paramIndex}`)}`; values.push(formatSearchPattern(home)); paramIndex++; }
         if (deathYear && deathYear.trim()) { sql += ` AND nam_hy_sinh ILIKE $${paramIndex}`; values.push(`%${deathYear.trim()}%`); paramIndex++; }
         
-        sql += " ORDER BY CAST(NULLIF(TRIM(so_tt), '') AS INT) ASC NULLS LAST";
+        sql += orderByOrdinal;
         const result = await pool.query(sql, values);
         
-        searchCache.set(cacheKey, result.rows);
-        setTimeout(() => searchCache.delete(cacheKey), 30000);
+        cache.set(cacheKey, result.rows);
+        setTimeout(() => cache.delete(cacheKey), 30000);
 
         res.json(result.rows);
     } catch (err) { 
@@ -274,22 +201,47 @@ app.get('/api/shrine-martyrs/:id', async (req, res) => {
 
 
 // --- CÁC API ĐỒNG BỘ DỮ LIỆU THỦ CÔNG / WEBHOOK ---
-app.get('/api/sync-data', async (req, res) => {
-    await dongBoToanBoDuLieu();
-    res.json({ message: "Đã cập nhật dữ liệu mới nhất từ Google Sheets!" });
-});
+async function handleSync(req, res) {
+    res.set('Cache-Control', 'no-store');
+    const token = process.env.SYNC_TOKEN;
+    if (!token) return res.status(503).json({ error: 'Chưa cấu hình đồng bộ từ xa' });
 
-app.post('/api/sync-webhook', async (req, res) => {
-    try {
-        await dongBoToanBoDuLieu();
-        res.status(200).json({ message: "Đồng bộ thành công!" });
-    } catch (err) {
-        res.status(500).json({ error: "Lỗi hệ thống khi đồng bộ" });
+    const match = /^Bearer (\S+)$/i.exec(req.get('Authorization') || '');
+    const provided = Buffer.from(match?.[1] || '');
+    const expected = Buffer.from(token);
+    if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+        return res.status(401).json({ error: 'Token đồng bộ không hợp lệ' });
     }
-});
 
-// --- 7. KHỞI ĐỘNG SERVER ---
-server.listen(port, async () => { 
-    console.log(`🚀 Server đang chạy mượt mà tại cổng ${port}`); 
-    await dongBoToanBoDuLieu(); // Tự động đồng bộ dữ liệu ngay khi server vừa khởi động xong
+    try {
+        const counts = await synchronize();
+        if (!counts) return res.status(409).json({ error: 'Một lượt đồng bộ đang chạy' });
+        res.json({ message: 'Đồng bộ thành công!', counts });
+    } catch (error) {
+        console.error('Lỗi đồng bộ:', error.message);
+        res.status(500).json({ error: 'Không thể đồng bộ dữ liệu từ Google Sheets' });
+    }
+}
+
+app.get('/api/sync-data', handleSync);
+app.post('/api/sync-webhook', handleSync);
+
+
+// --- KHỞI ĐỘNG SERVER ---
+async function start() {
+    await initializeDatabase(pool);
+    server.listen(port, async () => {
+        console.log(`Server đang lắng nghe tại cổng ${port}`);
+        try {
+            await synchronize();
+        } catch (error) {
+            console.error('Lỗi đồng bộ khi khởi động:', error.message);
+        }
+    });
+}
+
+start().catch(async error => {
+    console.error('Không thể khởi tạo cơ sở dữ liệu:', error.message);
+    process.exitCode = 1;
+    await pool.end();
 });

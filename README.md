@@ -44,5 +44,29 @@ Hệ thống tra cứu và quản lý hồ sơ liệt sĩ Phước An, hỗ tr�
 │   └── [images]                # Hình ảnh đồ họa (nghiatrang.jpg, dentholietsi.jpg, hoasen.jpg,...)
 │
 ├── server.js                   # Entry point backend: Cấu hình Express, API Routes & kết nối CSDL PostgreSQL
+├── data-sync.js                # Nhập CSV và đồng bộ hai bảng PostgreSQL
 ├── package.json                # Quản lý các gói phụ thuộc (Dependencies) & Scripts
 └── package-lock.json           # Khóa phiên bản phụ thuộc
+```
+
+## Đồng bộ dữ liệu
+
+Máy chủ tự đồng bộ khi khởi động. Để gọi đồng bộ từ xa, đặt biến môi trường
+`SYNC_TOKEN` trên máy chủ và gửi cùng giá trị qua header `Authorization: Bearer <token>`
+khi gọi `POST /api/sync-webhook` hoặc `GET /api/sync-data`.
+Nếu Google Sheets hoặc PostgreSQL gặp lỗi trong lúc đồng bộ, hệ thống tiếp tục dùng
+dữ liệu đã lưu trước đó.
+
+Liên kết hồ sơ giữ cùng ID khi đổi thứ tự dòng hoặc đánh lại số thứ tự. Có thể thêm
+cột **Mã hồ sơ** vào Sheet mộ phần hoặc các tab đền thờ. Dùng mã duy nhất trong từng
+danh sách và giữ nguyên mã khi sửa hồ sơ. Nếu bổ sung mã cho hồ sơ đã có, đồng bộ
+mã trước khi sửa các trường nhận diện.
+
+Khi Sheet chưa có mã, hệ thống đối chiếu họ tên, thông tin cá nhân và các trường vị
+trí hiện có. Nếu sửa các trường nhận diện mà chưa gắn mã, hệ thống có thể cấp một
+ID mới và liên kết cũ sẽ ngừng mở. Hồ sơ đã rút khỏi Sheet cũng ngừng mở và ID của
+hồ sơ đó được giữ lại để có thể khôi phục khi hồ sơ xuất hiện trở lại.
+
+Để tra cứu theo Khu/Lô, thêm và điền cột **Khu/Lô** vào hàng tiêu đề của Sheet mộ phần.
+Cũng có thể dùng hai cột **Khu** và **Lô**. Giữ nguyên thứ tự các cột hiện có và chạy đồng bộ
+sau khi cập nhật. Các hồ sơ chưa có giá trị Khu/Lô vẫn tra cứu được theo tên, hàng hoặc số mộ.

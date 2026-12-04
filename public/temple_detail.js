@@ -59,49 +59,52 @@ window.onload = async function() {
         } else {
             // Hiển thị chú thích sơ đồ
             const boardText = boardValue ? `Bảng ${boardValue}` : "Chưa xác định Bảng";
-            statusElement.innerHTML = `Vị trí hiển thị: <strong>${boardText} — Hàng ${targetRow}, Cột ${targetCol}</strong> (Biểu tượng ★ nổi bật).`;
+            const position = document.createElement("strong");
+            position.textContent = `${boardText} — Hàng ${targetRow}, Cột ${targetCol}`;
+            statusElement.replaceChildren("Vị trí hiển thị: ", position, " (Biểu tượng ★ nổi bật).");
             
             // Tính toán kích thước lưới ma trận
             const maxRows = Math.max(8, targetRow + 2); 
             const maxCols = Math.max(12, targetCol + 2);
 
-            let tableHTML = "";
-
             // Tạo hàng tiêu đề trên cùng
-            tableHTML += "<tr><td class='shrine-header-cell'>H\\C</td>";
+            const gridBody = document.createElement("tbody");
+            const header = gridBody.insertRow();
+            const corner = header.insertCell();
+            corner.className = "shrine-header-cell";
+            corner.textContent = "H\\C";
             for (let c = 1; c <= maxCols; c++) {
-                tableHTML += `<td class='shrine-header-cell'>${c}</td>`;
+                const cell = header.insertCell();
+                cell.className = "shrine-header-cell";
+                cell.textContent = c;
             }
-            tableHTML += "</tr>";
 
             // Vòng lặp xây dựng ma trận
             for (let r = 1; r <= maxRows; r++) {
-                tableHTML += "<tr>";
-                // Ô đầu tiên hiển thị chỉ số Hàng
-                tableHTML += `<td class='shrine-header-cell'>${r}</td>`;
+                const row = gridBody.insertRow();
+                const label = row.insertCell();
+                label.className = "shrine-header-cell";
+                label.textContent = r;
                 
                 for (let c = 1; c <= maxCols; c++) {
-                    let cellClass = "shrine-cell";
-                    let cellContent = "";
+                    const cell = row.insertCell();
+                    cell.className = "shrine-cell";
 
                     // Tạo hiệu ứng đường gióng Hàng/Cột
                     if (r === targetRow || c === targetCol) {
-                        cellClass += " shrine-highlight-line";
+                        cell.classList.add("shrine-highlight-line");
                     }
 
                     // Ô giao điểm chứa vị trí Liệt sĩ
                     if (r === targetRow && c === targetCol) {
-                        cellClass += " shrine-cell-active";
-                        cellContent = "★";
+                        cell.classList.add("shrine-cell-active");
+                        cell.textContent = "★";
                     }
-
-                    tableHTML += `<td class="${cellClass}">${cellContent}</td>`;
                 }
-                tableHTML += "</tr>";
             }
 
             // Đưa bản đồ vào giao diện
-            gridElement.innerHTML = tableHTML;
+            gridElement.replaceChildren(gridBody);
             gridElement.style.display = "table";
         }
 
